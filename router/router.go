@@ -25,10 +25,14 @@ func SetupRoutes(app *fiber.App) {
 	app.Get("/readyz", health.GetReadyz)
 	app.Get("/metrics", adaptor.HTTPHandler(promhttp.Handler())) // Prometheus metrics endpoint
 
+	// Redirect to the Ceph dashboard on whichever manager node is currently active
+	app.Get("/dashboard", logger.New(), v1.RedirectDashboard)
+
 	// API routes
 	api := app.Group("/api/v1/", logger.New())
 	api.Get("/", v1.GetActiveHost)
 	api.Get("status", v1.GetActiveHost)
+	api.Get("dashboard", v1.GetDashboard)
 
 	// SD Path
 	sdPath := app.Group("/sd/prometheus/", logger.New())

@@ -20,6 +20,7 @@ import (
 	"syscall"
 
 	"github.com/cheetahfox/ceph-prometheus-locator/cephlocator"
+	"github.com/cheetahfox/ceph-prometheus-locator/config"
 	"github.com/cheetahfox/ceph-prometheus-locator/health"
 	"github.com/cheetahfox/ceph-prometheus-locator/router"
 
@@ -28,6 +29,13 @@ import (
 
 func main() {
 	fmt.Println("Starting ceph prometheus locator...")
+
+	// Load configuration from the environment and the host config file.
+	if err := config.Load(); err != nil {
+		fmt.Println("Failed to load configuration:", err)
+		panic(err)
+	}
+
 	locator := fiber.New()
 
 	// Setup routes

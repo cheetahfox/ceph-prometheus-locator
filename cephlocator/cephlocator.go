@@ -30,38 +30,59 @@ func init() {
 	Hosts = make(map[string]*Host)
 }
 
-// GetActiveHost returns the URL of the first active host if available.
-// If no hosts are configured, it returns an empty string and false
+// GetActiveHost returns the URL, without query parameters, of the first active host if
+// available. If no hosts are configured, it returns an empty string and false.
 func GetActiveHost() (string, bool, error) {
-	var activeHostUrl, activeHost string
-	var foundActive bool
-
-	hostsMu.RLock()
-	if len(Hosts) == 0 {
-		hostsMu.RUnlock()
-		err := fmt.Errorf("No active Ceph managed Prometheus server found. Please configure hosts in the config file.")
+	activeHost, foundActive, err := activeHostUrl()
+	if err != nil || !foundActive {
 		return "", false, err
+	}
+
+	hostUrl, err := stripHttpParam(activeHost)
+	if err != nil {
+		log.Printf("Error stripping HTTP parameters from host URL %s: %v\n", activeHost, err)
+		return "", false, err
+	}
+
+	return hostUrl, true, nil
+}
+
+// GetActiveHostname returns the hostname of the first active host without any port. The
+// services Ceph manages, like the dashboard, each listen on their own port, so callers
+// that need to reach something other than the configured URL want the bare hostname.
+func GetActiveHostname() (string, bool, error) {
+	activeHost, foundActive, err := activeHostUrl()
+	if err != nil || !foundActive {
+		return "", false, err
+	}
+
+	hostname, err := stripHttpPort(activeHost)
+	if err != nil {
+		log.Printf("Error extracting hostname from host URL %s: %v\n", activeHost, err)
+		return "", false, err
+	}
+
+	return hostname, true, nil
+}
+
+// activeHostUrl returns the configured URL of the first active host, as it appears in
+// the config file. Only strings leave the lock so callers cannot observe fields of a
+// Host while the locator updates them.
+func activeHostUrl() (string, bool, error) {
+	hostsMu.RLock()
+	defer hostsMu.RUnlock()
+
+	if len(Hosts) == 0 {
+		return "", false, fmt.Errorf("No active Ceph managed Prometheus server found. Please configure hosts in the config file.")
 	}
 
 	for _, host := range Hosts {
 		if host.Active {
-			activeHost = host.HostUrl
-			foundActive = true
-			break // We only need the first active host, should only be one in any case.
+			return host.HostUrl, true, nil // We only need the first active host, should only be one in any case.
 		}
 	}
-	hostsMu.RUnlock()
 
-	if foundActive {
-		hostUrl, err := stripHttpParam(activeHost)
-		if err != nil {
-			log.Printf("Error stripping HTTP parameters from host URL %s: %v\n", activeHost, err)
-			return "", false, err
-		}
-		activeHostUrl = hostUrl
-	}
-
-	return activeHostUrl, foundActive, nil
+	return "", false, nil
 }
 
 func StartLocator() error {
@@ -207,4 +228,24 @@ func stripHttpParam(baseUrl string) (string, error) {
 	hostUrl := u.Host + u.Path
 
 	return hostUrl, nil
+}
+
+// stripHttpPort removes the scheme, port and path from a host URL, leaving only the
+// hostname. IPv6 addresses are returned without brackets.
+func stripHttpPort(baseUrl string) (string, error) {
+	if baseUrl == "" {
+		return "", errors.New("base URL is empty")
+	}
+
+	u, err := url.Parse(baseUrl)
+	if err != nil {
+		return "", fmt.Errorf("failed to parse URL %s: %w", baseUrl, err)
+	}
+
+	hostname := u.Hostname()
+	if hostname == "" {
+		return "", fmt.Errorf("URL %s has no hostname", baseUrl)
+	}
+
+	return hostname, nil
 }
