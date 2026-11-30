@@ -13,16 +13,21 @@ var Debug, Profile bool
 var RefreshInterval int = 60
 var HostDomain string
 
+// The Ceph dashboard always listens on its own port on the active manager node, so
+// it is configured separately from the service-discovery URLs in the config file.
+var DashboardPort = "8443"
+var DashboardScheme = "https"
+
 type Config struct {
 	HostUrl  string `json:"url"`
 	HostName string `json:"hostname"`
 }
 
-func init() {
+// Load reads the runtime configuration from the environment and the host config file.
+// It is called once from main before anything else uses this package; the package
+// itself performs no work at import time so it can be used in tests.
+func Load() error {
 	HostDomain = os.Getenv("HOST_DOMAIN")
-	if err := readHosts(); err != nil {
-		panic("Failed to read hosts: " + err.Error())
-	}
 	if HostDomain != "" {
 		log.Printf("Host domain set to %s\n", HostDomain)
 	}
@@ -42,6 +47,24 @@ func init() {
 			log.Printf("Invalid REFRESH_INTERVAL value: %s, using default %d seconds\n", interval, RefreshInterval)
 		}
 	}
+	if port := os.Getenv("DASHBOARD_PORT"); port != "" {
+		if parsedPort, err := strconv.Atoi(port); err == nil && parsedPort > 0 && parsedPort <= 65535 {
+			DashboardPort = port
+			log.Printf("Dashboard port set to %s\n", DashboardPort)
+		} else {
+			log.Printf("Invalid DASHBOARD_PORT value: %s, using default %s\n", port, DashboardPort)
+		}
+	}
+	if scheme := os.Getenv("DASHBOARD_SCHEME"); scheme != "" {
+		if scheme == "http" || scheme == "https" {
+			DashboardScheme = scheme
+			log.Printf("Dashboard scheme set to %s\n", DashboardScheme)
+		} else {
+			log.Printf("Invalid DASHBOARD_SCHEME value: %s, using default %s\n", scheme, DashboardScheme)
+		}
+	}
+
+	return readHosts()
 }
 
 // readHosts reads the configuration file and populates the Urls slice with the host configurations.

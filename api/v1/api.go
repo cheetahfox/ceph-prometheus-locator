@@ -21,6 +21,13 @@ import (
 	"github.com/gofiber/fiber/v2"
 )
 
+// Endpoint labels for the dashboard handlers; both are registered, one answers the API
+// with JSON and the other redirects a browser, so the metric keeps them apart.
+const (
+	dashboardEndpoint    = "/dashboard"
+	apiDashboardEndpoint = "/api/v1/dashboard"
+)
+
 var (
 	sdClient = &http.Client{Timeout: 30 * time.Second}
 
@@ -123,6 +130,102 @@ func GetActiveHost(c *fiber.Ctx) error {
 	apiRequestsTotal.WithLabelValues(c.Method(), "/api/v1/status", "200").Inc()
 	return c.JSON(fiber.Map{
 		"url": url,
+	})
+}
+
+// GetDashboard returns the URL of the Ceph dashboard, which runs on whichever manager
+// node is currently active.
+func GetDashboard(c *fiber.Ctx) error {
+	location, running, err := getDashboardUrl()
+	if err != nil {
+		return dashboardError(c, apiDashboardEndpoint, err)
+	}
+	if !running {
+		return dashboardUnavailable(c, apiDashboardEndpoint)
+	}
+
+	apiRequestsTotal.WithLabelValues(c.Method(), apiDashboardEndpoint, "200").Inc()
+	return c.JSON(fiber.Map{
+		"url": location,
+	})
+}
+
+// RedirectDashboard sends a client, typically a browser bookmark, to the Ceph dashboard
+// on the active manager node. The target follows the manager when Ceph moves it.
+func RedirectDashboard(c *fiber.Ctx) error {
+	location, running, err := getDashboardUrl()
+	if err != nil {
+		return dashboardError(c, dashboardEndpoint, err)
+	}
+	if !running {
+		return dashboardUnavailable(c, dashboardEndpoint)
+	}
+
+	// The active manager can change without notice, so a cached redirect would go stale.
+	c.Set("Cache-Control", "no-store")
+	apiRequestsTotal.WithLabelValues(c.Method(), dashboardEndpoint, "302").Inc()
+	return c.Redirect(location, fiber.StatusFound)
+}
+
+// getDashboardUrl resolves the dashboard URL of the active manager, or false if no
+// manager is currently active.
+func getDashboardUrl() (string, bool, error) {
+	hostname, running, err := cephlocator.GetActiveHostname()
+	if err != nil {
+		return "", false, err
+	}
+	if !running {
+		if config.Debug {
+			log.Println("No active Ceph managed Prometheus server found.")
+		}
+		return "", false, nil
+	}
+
+	location, err := dashboardUrl(hostname)
+	if err != nil {
+		return "", false, err
+	}
+	return location, true, nil
+}
+
+// dashboardUrl builds the dashboard URL for a manager hostname. The dashboard listens on
+// its own port and scheme because the ports in the config file belong to the services
+// being located, not to the dashboard. When HOST_DOMAIN is configured it replaces the
+// hostname suffix the same way service-discovery targets are rewritten, so the redirect
+// resolves from outside the cluster network; IP addresses are left unchanged.
+func dashboardUrl(hostname string) (string, error) {
+	domain := strings.TrimSuffix(config.HostDomain, ".")
+	if domain != "" && net.ParseIP(hostname) == nil {
+		if !validDomain(domain) {
+			return "", fmt.Errorf("invalid HOST_DOMAIN %q", domain)
+		}
+		rewritten, err := applyHostDomain(hostname, domain)
+		if err != nil {
+			return "", fmt.Errorf("failed to rewrite dashboard host %q: %w", hostname, err)
+		}
+		hostname = rewritten
+	}
+
+	location := url.URL{
+		Scheme: config.DashboardScheme,
+		Host:   net.JoinHostPort(hostname, config.DashboardPort),
+		Path:   "/",
+	}
+	return location.String(), nil
+}
+
+func dashboardError(c *fiber.Ctx, endpoint string, err error) error {
+	log.Printf("Failed to determine Ceph dashboard URL for %s: %v", endpoint, err)
+	apiRequestsTotal.WithLabelValues(c.Method(), endpoint, "500").Inc()
+	return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+		"error": "Failed to retrieve Ceph dashboard URL",
+	})
+}
+
+func dashboardUnavailable(c *fiber.Ctx, endpoint string) error {
+	apiRequestsTotal.WithLabelValues(c.Method(), endpoint, "404").Inc()
+	return c.Status(fiber.StatusNotFound).JSON(fiber.Map{
+		"error": "No active Ceph managed Prometheus server found",
 	})
 }
 
